@@ -118,13 +118,16 @@ The tables below describe the **compiled** `settings_ui.json` schema — what th
 | `multiple_button` | 2-4 discrete options | `title` + `options` array |
 | `option` | Numeric range or dropdown | `title` + `min/max/step` or `options` |
 | `info` | Read-only display | `title` |
+| `text` | Free-text input (set `secret: true` for write-only secrets) | `title` |
 
 ## Quick reference: item fields
 
 | Field | Required | Description |
 |-------|----------|-------------|
 | `key` | Yes | Param key name (must exist in `params_keys.h`) |
-| `widget` | Yes | `toggle`, `option`, `multiple_button`, `button`, `info` |
+| `widget` | Yes | `toggle`, `option`, `multiple_button`, `button`, `info`, `text` |
+| `secret` | No | For `text`: value is write-only; device returns a set marker instead of the value and the UI never displays or persists it |
+| `placeholder` | No | Placeholder text for a `text` input |
 | `title` | Yes | Display name shown to the user |
 | `description` | No | Inline explanatory text below the title. May be empty when only `details` is used. |
 | `details` | No | Extended help text shown in a modal when the user taps an "i" button on the row. Independent of `description`: either, both, or neither may be present. |

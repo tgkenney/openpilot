@@ -2026,6 +2026,27 @@
           ]
         },
         {
+          "id": "navigation",
+          "title": "Navigation",
+          "description": "Route and map tile source for EVPilot navigation",
+          "items": [
+            {
+              "key": "NavOwnMapboxEnabled",
+              "widget": "toggle",
+              "title": "Use own Mapbox token",
+              "description": "Use your own Mapbox access token for routing and render map tiles from a public Protomaps archive instead of comma's Prime-gated navigation service. Enter a Mapbox public (pk.) token below first."
+            },
+            {
+              "key": "NavMapboxToken",
+              "widget": "text",
+              "secret": true,
+              "placeholder": "pk.\u2026",
+              "title": "Mapbox access token",
+              "description": "Public Mapbox token used when \"Use own Mapbox token\" is on. It is stored only on the device and is never shown again, logged, or included in backups. Leave blank and use Remove to delete it."
+            }
+          ]
+        },
+        {
           "id": "test_maneuvers",
           "title": "Test Maneuvers",
           "description": "DANGER: enabling these maneuvers replaces normal driving behavior with deterministic test sequences. Each toggle requires explicit confirmation per write. Use only in a closed environment.",

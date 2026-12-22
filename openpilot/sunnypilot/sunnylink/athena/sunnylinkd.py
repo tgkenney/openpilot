@@ -61,7 +61,7 @@ DISALLOW_LOG_UPLOAD = multiprocessing.get_context("fork").Event()
 
 params = Params()
 
-from openpilot.sunnypilot.sunnylink.athena.params_guard import BLOCKED_PARAMS, is_local_param
+from openpilot.sunnypilot.sunnylink.athena.params_guard import BLOCKED_PARAMS, SECRET_PARAMS, SECRET_SET_MARKER, is_local_param
 
 
 def handle_long_poll(ws: WebSocket, exit_event: threading.Event | None) -> None:
@@ -214,12 +214,15 @@ def getParams(params_keys: list[str], compression: bool = False) -> str | dict[s
     param_keys_validated = [key for key in params_keys if key in available_keys and not is_local_param(key)]
     params_dict: dict[str, list[dict[str, str | bool | int]]] = {"params": []}
     for key in param_keys_validated:
-      value = get_param_as_byte(key)
-      if value is None:
-        value = get_param_as_byte(key, get_default=True)
-      if value is None:
-        param_type = params.get_type(key)
-        value = zero_values.get(param_type.value, b"")
+      if key in SECRET_PARAMS:
+        value = SECRET_SET_MARKER.encode("utf-8") if params.get(key) else b""
+      else:
+        value = get_param_as_byte(key)
+        if value is None:
+          value = get_param_as_byte(key, get_default=True)
+        if value is None:
+          param_type = params.get_type(key)
+          value = zero_values.get(param_type.value, b"")
 
       params_dict["params"].append({
         "key": key,
@@ -245,6 +248,10 @@ def saveParams(params_to_update: dict[str, str], compression: bool = False) -> N
       cloudlog.warning(f"sunnylinkd.saveParams.blocked: Attempted to modify blocked parameter '{key}'")
       continue
 
+    if key in SECRET_PARAMS:
+      _save_secret_param(key, value, compression)
+      continue
+
     try:
       save_param_from_base64_encoded_string(key, value, compression)
     except (binascii.Error, UnicodeDecodeError) as e:
@@ -258,6 +265,30 @@ def saveParams(params_to_update: dict[str, str], compression: bool = False) -> N
     params.put("ParamsVersion", str(current + 1), block=True)
   except Exception:
     pass
+
+
+def _save_secret_param(key: str, value: str, compression: bool) -> None:
+  """Save a write-only secret (e.g. a Mapbox token) without ever logging its value.
+  The masked marker returned by getParams is ignored, so a backup/restore cannot overwrite it."""
+  try:
+    try:
+      raw = base64.b64decode(value, validate=True)
+      if compression:
+        raw = gzip.decompress(raw)
+      token = raw.decode("utf-8").strip()
+    except (binascii.Error, UnicodeDecodeError, OSError):
+      token = value.strip()
+    if token == SECRET_SET_MARKER:
+      return
+    if token and not SECRET_PARAMS[key].fullmatch(token):
+      cloudlog.warning(f"sunnylinkd.saveParams.secret_invalid: '{key}' rejected")
+      return
+    if token:
+      Params().put(key, token, block=True)
+    else:
+      Params().remove(key)
+  except Exception as e:
+    cloudlog.error(f"sunnylinkd.saveParams.secret_exception: '{key}': {type(e).__name__}")
 
 
 def _save_plain_text_param(key: str, value: str, compression: bool, error: Exception) -> None:

@@ -66,7 +66,9 @@
       "additionalProperties": false,
       "properties": {
         "key": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]*$"},
-        "widget": {"type": "string", "enum": ["toggle", "option", "multiple_button", "button", "info"]},
+        "widget": {"type": "string", "enum": ["toggle", "option", "multiple_button", "button", "info", "text"]},
+        "secret": {"type": "boolean", "description": "For text widgets, treat the value as write-only; the UI never shows or persists it."},
+        "placeholder": {"type": "string", "description": "Placeholder text for a text widget."},
         "title": {"type": "string"},
         "description": {"type": "string", "description": "Inline body text under the title. May be omitted when only details is used."},
         "details": {"type": "string", "description": "Extended help shown in a modal when the user taps the info (i) button. Independent of description; either, both, or neither may be present."},

@@ -7,10 +7,12 @@ import threading
 import time
 import unittest
 from contextlib import closing, contextmanager
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
+from urllib.parse import urlparse
 
 import numpy as np
 import requests
@@ -94,6 +96,7 @@ def mapbox_response(steps):
 def route_engine(sm, pm, values):
   params = MagicMock()
   params.get.side_effect = values.get
+  params.get_bool.side_effect = lambda key: bool(values.get(key, False))
   params.remove.side_effect = lambda key: values.pop(key, None)
   with patch('openpilot.selfdrive.navigation.navd.Api') as api:
     api.return_value.get_token.return_value = 'test-token'
@@ -105,12 +108,18 @@ class RangeServer(ThreadingHTTPServer):
   etag: str
   ignore_range: bool
   requests: list[dict[str, str]]
+  paths: list[str]
+  not_found_paths: set[str]
 
 
 class RangeHandler(BaseHTTPRequestHandler):
   def do_GET(self):
     assert isinstance(self.server, RangeServer)
     self.server.requests.append(dict(self.headers))
+    self.server.paths.append(self.path)
+    if urlparse(self.path).path in self.server.not_found_paths:
+      self.send_error(404)
+      return
     if self.headers.get('If-Match', self.server.etag) != self.server.etag:
       self.send_error(412)
       return
@@ -145,6 +154,8 @@ class TileServerCase(unittest.TestCase):
     self.server.etag = '"test-version"'
     self.server.ignore_range = False
     self.server.requests = []
+    self.server.paths = []
+    self.server.not_found_paths = set()
     threading.Thread(target=self.server.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True).start()
     self.addCleanup(self.server.server_close)
     self.addCleanup(self.server.shutdown)
@@ -152,7 +163,11 @@ class TileServerCase(unittest.TestCase):
     self.api.get_token.return_value = 'device-token'
     self.url = f'http://127.0.0.1:{self.server.server_port}/planet.pmtiles?sig=secret'
     self.api.get.return_value.json.return_value = {'url': self.url, 'expires': time.time() + 86400}  # noqa: TID251
-    for name, value in [('Api', MagicMock(return_value=self.api)), ('Params', MagicMock()), ('PC', True)]:
+    self.param_values = {}
+    self.params = MagicMock()
+    self.params.get_bool.side_effect = lambda key: bool(self.param_values.get(key, False))
+    self.params.get.side_effect = self.param_values.get
+    for name, value in [('Api', MagicMock(return_value=self.api)), ('Params', MagicMock(return_value=self.params)), ('PC', True)]:
       self.enterContext(patch(f'openpilot.selfdrive.navigation.tiles.{name}', value))
     self.enterContext(patch('openpilot.selfdrive.navigation.tiles.Paths.comma_home', return_value=self.directory.name))
 
@@ -258,6 +273,36 @@ class TestRemoteTiles(TileServerCase):
       RemoteTiles()
 
 
+class TestRemoteTilesDirect(TileServerCase):
+  def test_date_template_walks_back_to_newest_build(self):
+    today = datetime.now(timezone.utc).date()
+    missing = f'/{today.strftime("%Y%m%d")}.pmtiles'
+    self.server.not_found_paths = {missing}
+    self.param_values['NavOwnMapboxEnabled'] = True
+    base = f'http://127.0.0.1:{self.server.server_port}'
+    with patch('openpilot.selfdrive.navigation.tiles.NAV_TILES_URL_TEMPLATE', base + '/{date}.pmtiles'):
+      with closing(PMTiles(RemoteTiles())) as archive:
+        self.assertEqual(archive.get(0, 0, 0), road_tile())
+    paths = [urlparse(p).path for p in self.server.paths]
+    yesterday = (today - timedelta(days=1)).strftime('%Y%m%d')
+    self.assertEqual(paths[:2], [missing, f'/{yesterday}.pmtiles'])
+    self.assertTrue(all(p == missing or p == f'/{yesterday}.pmtiles' for p in paths))
+    self.assertFalse(self.api.get.called)
+    self.assertTrue(all('Range' in headers for headers in self.server.requests))
+
+  def test_date_template_missing_all_dates_fails(self):
+    today = datetime.now(timezone.utc).date()
+    dates = [(today - timedelta(days=days_back)).strftime('%Y%m%d') for days_back in range(7)]
+    self.server.not_found_paths = {f'/{date}.pmtiles' for date in dates}
+    self.param_values['NavOwnMapboxEnabled'] = True
+    base = f'http://127.0.0.1:{self.server.server_port}'
+    with patch('openpilot.selfdrive.navigation.tiles.NAV_TILES_URL_TEMPLATE', base + '/{date}.pmtiles'):
+      with self.assertRaisesRegex(OSError, '404'):
+        RemoteTiles()
+    self.assertEqual([urlparse(p).path for p in self.server.paths], [f'/{date}.pmtiles' for date in dates])
+    self.assertFalse(self.api.get.called)
+
+
 class TestRouteEngine(unittest.TestCase):
   def setUp(self):
     self.pm = MagicMock()
@@ -302,6 +347,19 @@ class TestRouteEngine(unittest.TestCase):
     self.engine.last_position = (0.001, 0)  # at the maneuver
     self.engine.send_instruction()
     self.assertAlmostEqual(self.last_message('navInstruction').navInstruction.maneuverDistance, 0, delta=0.01)
+
+  def test_own_mapbox_routing(self):
+    self.values.update({'NavOwnMapboxEnabled': True, 'NavMapboxToken': '  pk.test-token  '})
+    get = self.load_route()
+    self.assertEqual(get.call_args.args[0], 'https://api.mapbox.com/directions/v5/mapbox/driving-traffic/0,0;0.002,0')
+    self.assertEqual(get.call_args.kwargs['params']['access_token'], 'pk.test-token')
+    self.assertFalse(self.engine.api.get_token.called)
+
+  def test_own_mapbox_without_token_uses_comma_api(self):
+    self.values['NavOwnMapboxEnabled'] = True
+    get = self.load_route()
+    self.assertEqual(get.call_args.args[0], 'https://api.commadotai.com/v1/nav/directions/v5/mapbox/driving-traffic/0,0;0.002,0')
+    self.assertEqual(get.call_args.kwargs['params']['access_token'], 'test-token')
 
   def test_banner_selection(self):
     banners = [{'distanceAlongGeometry': 100, 'primary': {'text': 'Turn right', 'type': 'turn', 'modifier': 'right'}},

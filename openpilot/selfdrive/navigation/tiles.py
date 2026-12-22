@@ -1,6 +1,7 @@
 """Byte ranges of the hosted PMTiles basemap, cached on disk."""
 import re
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import requests
@@ -9,6 +10,7 @@ from openpilot.common.api import Api
 from openpilot.common.hardware import PC
 from openpilot.common.hardware.hw import Paths
 from openpilot.common.params import Params
+from openpilot.selfdrive.navigation.helpers import NAV_TILES_URL_TEMPLATE, own_mapbox_enabled
 from openpilot.selfdrive.navigation.pmtiles import HEADER_LENGTH
 
 CACHE_LIMIT = 64 * 1024 * 1024
@@ -16,18 +18,24 @@ MERGE_GAP = 256 * 1024  # tiles this close together in the archive are fetched i
 
 
 class RemoteTiles:
-  def __init__(self):
+  def __init__(self, params=None):
     self.cache = Path(Paths.comma_home() if PC else '/data') / 'navigation' / 'tiles'
     self.cache.mkdir(parents=True, exist_ok=True, mode=0o700)
     self.session = requests.Session()
-    self.api = Api(Params().get('DongleId'))
+    # With own Mapbox routing enabled, tiles come straight from a public Protomaps
+    # PMTiles archive instead of the comma-hosted archive (which goes through comma's
+    # Prime-gated navigation API). {date} is the build's UTC day (YYYYMMDD); old builds
+    # are removed after a few days, so the newest one that exists is used.
+    params = params if params is not None else Params()
+    self.template = NAV_TILES_URL_TEMPLATE if own_mapbox_enabled(params) else ''
+    self.api = None if self.template else Api(params.get('DongleId'))
     self.url = ''
-    self.expires = 0
+    self.expires = float('inf') if self.template else 0
     self.etag = None
     self.size = 0
     version = self.cache / 'version'
     try:
-      header = self._fetch(0, HEADER_LENGTH)  # learns the archive's ETag and size
+      header = self._initial_header()  # learns the archive's ETag and size
       if not version.exists() or version.read_text() != f'{self.etag} {self.size}':
         for cached in self.cache.iterdir():  # a new archive has new offsets
           cached.unlink()
@@ -37,9 +45,27 @@ class RemoteTiles:
       self.close()
       raise
 
+  def _initial_header(self) -> bytes:
+    """The archive's first bytes; with a {date} template, the newest daily build that exists.
+    Today's may not be built yet and old ones are removed after some days, so walk back a week."""
+    if not self.template:
+      return self._fetch(0, HEADER_LENGTH)
+    today = datetime.now(timezone.utc).date()
+    error: OSError | None = None
+    for days_back in range(7):
+      self.url = self.template.replace('{date}', (today - timedelta(days=days_back)).strftime('%Y%m%d'))
+      try:
+        return self._fetch(0, HEADER_LENGTH)
+      except OSError as e:
+        error = e
+    self.url = ''
+    raise error or OSError('Unable to fetch map tiles')
+
   def _fetch(self, offset: int, length: int) -> bytes:
     try:
       if time.time() >= self.expires - 60:  # noqa: TID251 - SAS expiry is a Unix timestamp
+        if self.api is None:
+          raise OSError('Unable to fetch map tiles')
         response = self.api.get(f'v1/{self.api.dongle_id}/nav/tiles', access_token=self.api.get_token(), timeout=10)
         response.raise_for_status()
         metadata = response.json()

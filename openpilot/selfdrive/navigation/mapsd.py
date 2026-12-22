@@ -6,9 +6,10 @@ import numpy as np
 import openpilot.cereal.messaging as messaging
 from msgq.visionipc import VisionIpcServer
 from openpilot.cereal.visionipc import VisionStreamType
+from openpilot.common.params import Params
 from openpilot.common.realtime import Ratekeeper
 from openpilot.common.swaglog import cloudlog
-from openpilot.selfdrive.navigation.helpers import latest_gps_source
+from openpilot.selfdrive.navigation.helpers import latest_gps_source, own_mapbox_enabled
 from openpilot.selfdrive.navigation.pmtiles import PMTiles
 from openpilot.selfdrive.navigation.renderer import SIZE, MapRenderer
 from openpilot.selfdrive.navigation.route import RouteTracker
@@ -18,8 +19,10 @@ RETRY_SECONDS = 10
 
 
 class MapsD:
-  def __init__(self):
+  def __init__(self, params=None):
+    self.params = params if params is not None else Params()
     self.renderer = None
+    self.direct = None
     self.tracker = None
     self.route = np.empty((0, 2))
     self.prefetched = False
@@ -37,8 +40,11 @@ class MapsD:
     source = latest_gps_source(sm)
     try:
       if self.tracker is not None and now >= self.retry_at:
-        if self.renderer is None:
-          self.renderer = MapRenderer(PMTiles(RemoteTiles()))
+        direct = own_mapbox_enabled(self.params)
+        if self.renderer is None or direct != self.direct:
+          self.close()
+          self.direct = direct
+          self.renderer = MapRenderer(PMTiles(RemoteTiles(self.params)))
         if not self.prefetched:
           # TODO: fetch the tiles more intelligently on demand
           # Every tile the route can show is fetched up front, so each render below is a cache hit.

@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 import json
-import os
 import time
 
 import numpy as np
@@ -11,7 +10,7 @@ from openpilot.common.api import API_HOST, Api
 from openpilot.common.params import Params
 from openpilot.common.realtime import Ratekeeper
 from openpilot.common.swaglog import cloudlog
-from openpilot.selfdrive.navigation.helpers import latest_gps_source
+from openpilot.selfdrive.navigation.helpers import MAPBOX_API_HOST, latest_gps_source, mapbox_token, own_mapbox_enabled
 from openpilot.selfdrive.navigation.route import along_path, local_meters
 
 REROUTE_DISTANCE = 25
@@ -92,9 +91,7 @@ class RouteEngine:
     self.saved_at = -float('inf')  # the first fix is saved right away
     self.last_position = self.saved_position
 
-    self.mapbox_token = os.environ.get("MAPBOX_TOKEN")
-    self.api = Api(self.params.get("DongleId")) if self.mapbox_token is None else None
-    self.mapbox_host = "https://api.mapbox.com" if self.mapbox_token is not None else API_HOST.rstrip('/') + '/v1/nav'
+    self.api = Api(self.params.get("DongleId"))
 
   def update(self):
     self.sm.update(0)
@@ -148,8 +145,15 @@ class RouteEngine:
     if lang is not None:
       lang = lang.replace('main_', '')
 
-    token = self.mapbox_token
-    if self.api is not None:
+    use_own_mapbox = own_mapbox_enabled(self.params)
+    own_token = mapbox_token(self.params) if use_own_mapbox else None
+    if own_token is not None:
+      mapbox_host = MAPBOX_API_HOST
+      token = own_token
+    else:
+      if use_own_mapbox:
+        cloudlog.warning("NavOwnMapboxEnabled is on but NavMapboxToken is missing; using comma navigation API")
+      mapbox_host = API_HOST.rstrip('/') + '/v1/nav'
       token = self.api.get_token()
 
     params = {
@@ -165,7 +169,7 @@ class RouteEngine:
       params['bearings'] = f"{(self.last_bearing + 360) % 360:.0f},90;"
 
     coords_str = ';'.join(f'{lon},{lat}' for lon, lat in (self.last_position, destination))
-    url = self.mapbox_host + '/directions/v5/mapbox/driving-traffic/' + coords_str
+    url = mapbox_host + '/directions/v5/mapbox/driving-traffic/' + coords_str
     try:
       resp = requests.get(url, params=params, timeout=10)
       if resp.status_code != 200:
@@ -181,8 +185,9 @@ class RouteEngine:
         cloudlog.warning("Got empty route response")
         self.clear_route()
 
-    except requests.exceptions.RequestException:
-      cloudlog.exception("failed to get route")
+    except requests.exceptions.RequestException as e:
+      # The request URL carries the access token in its query string, so log only the error type.
+      cloudlog.error(f"navd.failed_to_get_route: {type(e).__name__}")
       self.clear_route()
 
   def send_instruction(self):

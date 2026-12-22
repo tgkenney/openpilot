@@ -170,6 +170,19 @@ class TestTestManeuversSection(OpenpilotTestCase):
       "test_maneuvers must gate ShowAdvancedControls via enablement"
 
 
+class TestNavigationSettings(OpenpilotTestCase):
+  def test_own_mapbox_toggle(self, schema):
+    item = _find_item(schema, "NavOwnMapboxEnabled")
+    assert item is not None
+    assert item.get("widget") == "toggle"
+
+  def test_mapbox_token_is_a_secret_text_input(self, schema):
+    item = _find_item(schema, "NavMapboxToken")
+    assert item is not None
+    assert item.get("widget") == "text"
+    assert item.get("secret") is True
+
+
 class TestValidator(OpenpilotTestCase):
   def test_validator_accepts_real_json(self):
     """settings_ui.json validates against settings_ui.schema.json."""

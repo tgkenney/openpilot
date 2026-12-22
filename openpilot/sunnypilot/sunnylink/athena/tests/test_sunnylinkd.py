@@ -80,6 +80,46 @@ class TestSunnylinkdMethods(OpenpilotTestCase):
     assert set(response) == {"SunnylinkEnabled", "params"}
     assert "SunnylinkLocal" not in response["params"]
 
+  def test_secret_params_are_masked(self, mocker):
+    import base64
+    from openpilot.sunnypilot.sunnylink.athena.params_guard import SECRET_SET_MARKER
+
+    params = mocker.patch.object(sunnylinkd, "Params").return_value
+    params.all_keys.return_value = [b"NavMapboxToken", b"SpeedLimitOffset"]
+    params.get.side_effect = lambda key: "pk.real-secret" if key == "NavMapboxToken" else None
+    params.get_type.return_value.value = 0  # STRING
+    mocker.patch.object(sunnylinkd, "get_param_as_byte", return_value=b"5")
+
+    response = sunnylinkd.getParams(["NavMapboxToken", "SpeedLimitOffset"])
+    assert base64.b64decode(response["NavMapboxToken"]).decode() == SECRET_SET_MARKER
+    assert "pk.real-secret" not in str(response)
+    assert base64.b64decode(response["SpeedLimitOffset"]).decode() == "5"
+
+    params.get.side_effect = lambda key: None
+    response = sunnylinkd.getParams(["NavMapboxToken"])
+    assert response["NavMapboxToken"] == ""
+
+  def test_saveParams_secret_writes_and_masks(self, mocker):
+    import base64
+    from openpilot.sunnypilot.sunnylink.athena.params_guard import SECRET_SET_MARKER
+
+    params = mocker.patch.object(sunnylinkd, "Params").return_value
+    encoded = lambda value: base64.b64encode(value.encode()).decode()  # noqa: E731
+
+    sunnylinkd.saveParams({"NavMapboxToken": encoded("pk.valid-token")})
+    params.put.assert_called_once_with("NavMapboxToken", "pk.valid-token", block=True)
+    assert self.saved_params == []
+
+    params.put.reset_mock()
+    sunnylinkd.saveParams({"NavMapboxToken": encoded(SECRET_SET_MARKER)})
+    params.put.assert_not_called()
+
+    sunnylinkd.saveParams({"NavMapboxToken": encoded("not-a-mapbox-token")})
+    params.put.assert_not_called()
+
+    sunnylinkd.saveParams({"NavMapboxToken": encoded("")})
+    params.remove.assert_called_once_with("NavMapboxToken")
+
   def test_toggleLogUpload_survives_session_process(self):
     sunnylinkd.DISALLOW_LOG_UPLOAD.clear()
     session = sunnylinkd.fork(sunnylinkd.toggleLogUpload, False)

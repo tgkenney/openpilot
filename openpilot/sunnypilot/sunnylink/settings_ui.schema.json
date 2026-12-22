@@ -181,7 +181,16 @@
         "widget": {
           "type": "string",
           "description": "The UI widget type to render.",
-          "enum": ["toggle", "option", "multiple_button", "button", "info"]
+          "enum": ["toggle", "option", "multiple_button", "button", "info", "text"]
+        },
+        "secret": {
+          "type": "boolean",
+          "description": "For text widgets, treat the value as write-only: the device returns a set marker instead of the value and the UI never displays or persists it.",
+          "default": false
+        },
+        "placeholder": {
+          "type": "string",
+          "description": "Placeholder text for a text input widget."
         },
         "title": {
           "type": "string",

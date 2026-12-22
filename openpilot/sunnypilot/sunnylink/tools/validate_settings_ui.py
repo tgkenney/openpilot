@@ -21,7 +21,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', '..'))
 
 from openpilot.sunnypilot.sunnylink.capabilities import CAPABILITY_FIELDS
 
-VALID_WIDGETS = {"toggle", "option", "multiple_button", "button", "info"}
+VALID_WIDGETS = {"toggle", "option", "multiple_button", "button", "info", "text"}
 VALID_COMPARE_OPS = {">", "<", ">=", "<="}
 
 DEFAULT_PATH = os.path.join(
@@ -306,6 +306,8 @@ def check_item_completeness(data: dict, result: ValidationResult) -> None:
     elif item["title"] == key:
       issues.append(f"{key}: title must not equal key (use a human-readable title)")
     widget = item.get("widget")
+    if item.get("secret") and widget != "text":
+      issues.append(f"{key}: 'secret' is only valid for text widgets")
     if widget in ("multiple_button", "option") and "options" in item:
       opts = item["options"]
       if not isinstance(opts, list):
