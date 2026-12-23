@@ -51,7 +51,7 @@ class FakeSM:
       "carControl": SimpleNamespace(enabled=True, cruiseControl=SimpleNamespace(override=False)),
     }
     self.updated = {"navRoute": updated_nav}
-    self.recv_time = {"gpsLocationExternal": time.monotonic()} if recv_time is None else recv_time
+    self.recv_time = {"gpsLocationExternal": 100.0} if recv_time is None else recv_time
 
   def __getitem__(self, key):
     return self.messages[key]
@@ -143,9 +143,11 @@ class TestNavRouteSpeedHints(OpenpilotTestCase):
                  10.0, 0.0, 20.0, True, False, now=101.0)
     assert not hints.is_active
 
-    # No navRoute resend within the timeout.
-    hints.update(FakeSM(route=route, gps=SimpleNamespace(hasFix=True, latitude=0.0, longitude=0.0), updated_nav=False),
-                 10.0, 0.0, 20.0, True, False, now=100.0 + ROUTE_TIMEOUT + 1.0)
+    # No navRoute resend within the timeout (GPS itself is still fresh).
+    stale_now = 100.0 + ROUTE_TIMEOUT + 1.0
+    hints.update(FakeSM(route=route, gps=SimpleNamespace(hasFix=True, latitude=0.0, longitude=0.0), updated_nav=False,
+                        recv_time={"gpsLocationExternal": stale_now}),
+                 10.0, 0.0, 20.0, True, False, now=stale_now)
     assert not hints.is_active
 
     # Destination cleared -> empty navRoute.
@@ -176,14 +178,16 @@ class TestNavRouteSpeedHints(OpenpilotTestCase):
       openpilot_longitudinal=True,
     )
     route = curve_route(approach_m=150.0, radius=60.0)
-    sm = FakeSM(route=route, gps=SimpleNamespace(hasFix=True, latitude=0.0, longitude=0.0), updated_nav=True)
+    sm = FakeSM(route=route, gps=SimpleNamespace(hasFix=True, latitude=0.0, longitude=0.0), updated_nav=True,
+                recv_time={"gpsLocationExternal": time.monotonic()})
     v_target, a_target = LongitudinalPlannerSP.update_targets(planner, sm, v_ego=20.0, a_ego=0.0, v_cruise=30.0)
     assert planner.source == LongitudinalPlanSource.navRoute
     assert 10.0 < v_target < 25.0
     assert a_target == 0.0
 
     # A straight route (or disabled hints) leaves the cruise source in charge.
-    straight_sm = FakeSM(route=straight_route(), gps=SimpleNamespace(hasFix=True, latitude=0.0, longitude=0.0), updated_nav=True)
+    straight_sm = FakeSM(route=straight_route(), gps=SimpleNamespace(hasFix=True, latitude=0.0, longitude=0.0),
+                         updated_nav=True, recv_time={"gpsLocationExternal": time.monotonic()})
     hints.reset()
     v_target, _ = LongitudinalPlannerSP.update_targets(planner, straight_sm, v_ego=20.0, a_ego=0.0, v_cruise=30.0)
     assert planner.source == LongitudinalPlanSource.cruise
