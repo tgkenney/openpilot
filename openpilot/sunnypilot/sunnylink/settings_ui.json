@@ -2043,6 +2043,12 @@
               "placeholder": "pk.\u2026",
               "title": "Mapbox access token",
               "description": "Public Mapbox token used when \"Use own Mapbox token\" is on. It is stored only on the device and is never shown again, logged, or included in backups. Leave blank and use Remove to delete it."
+            },
+            {
+              "key": "NavRouteSpeedHints",
+              "widget": "toggle",
+              "title": "Navigation speed hints",
+              "description": "Slow down ahead of curves on the active navigation route using route geometry. Only provides a speed target to the longitudinal planner; it does not steer, and has no effect without an active route or when the driver overrides the speed."
             }
           ]
         },

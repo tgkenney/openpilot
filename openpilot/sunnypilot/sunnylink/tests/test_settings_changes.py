@@ -182,6 +182,11 @@ class TestNavigationSettings(OpenpilotTestCase):
     assert item.get("widget") == "text"
     assert item.get("secret") is True
 
+  def test_route_speed_hints_toggle(self, schema):
+    item = _find_item(schema, "NavRouteSpeedHints")
+    assert item is not None
+    assert item.get("widget") == "toggle"
+
 
 class TestValidator(OpenpilotTestCase):
   def test_validator_accepts_real_json(self):

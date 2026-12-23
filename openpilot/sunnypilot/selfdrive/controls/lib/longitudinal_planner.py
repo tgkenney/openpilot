@@ -12,6 +12,7 @@ from openpilot.selfdrive.car.cruise import V_CRUISE_MAX
 from openpilot.selfdrive.controls.lib.curve_speed import CurveSpeed
 from openpilot.sunnypilot.selfdrive.controls.lib.e2e_alerts_helper import E2EAlertsHelper
 from openpilot.sunnypilot.selfdrive.controls.lib.follow_buffer import FollowBuffer
+from openpilot.sunnypilot.selfdrive.controls.lib.nav_route_hints import NavRouteSpeedHints
 from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.smart_cruise_control import SmartCruiseControl
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.speed_limit_assist import SpeedLimitAssist
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.speed_limit_follow import SpeedLimitFollow
@@ -34,10 +35,11 @@ class NoCurveSpeed:
 class LongitudinalPlannerSP:
   dt: float
 
-  def __init__(self, CP: structs.CarParams, CP_SP: structs.CarParamsSP, mpc):
+  def __init__(self, CP: structs.CarParams, CP_SP: structs.CarParamsSP, mpc, gps_location_service: str | None = None):
     self.events_sp = EventsSP()
     self.resolver = SpeedLimitResolver()
     self.scc = SmartCruiseControl()
+    self.nav_hints = NavRouteSpeedHints(gps_location_service)
     self.resolver = SpeedLimitResolver()
     self.sla = SpeedLimitAssist(CP, CP_SP)
     self.slf = SpeedLimitFollow() if CP.brand == "rivian" and CP.openpilotLongitudinalControl else None
@@ -71,6 +73,9 @@ class LongitudinalPlannerSP:
     # Smart Cruise Control
     self.scc.update(sm, long_enabled, long_override, v_ego, a_ego, v_cruise)
 
+    # EVPilot: navigation route curve/turn speed hints
+    self.nav_hints.update(sm, v_ego, a_ego, v_cruise, long_enabled, long_override)
+
     # Speed Limit Resolver
     self.resolver.update(v_ego, sm)
 
@@ -89,6 +94,7 @@ class LongitudinalPlannerSP:
       LongitudinalPlanSource.sccVision: (self.scc.vision.output_v_target, self.scc.vision.output_a_target),
       LongitudinalPlanSource.sccMap: (self.scc.map.output_v_target, self.scc.map.output_a_target),
       LongitudinalPlanSource.speedLimitAssist: (self.sla.output_v_target, self.sla.output_a_target),
+      LongitudinalPlanSource.navRoute: (self.nav_hints.output_v_target, self.nav_hints.output_a_target),
     }
 
     self.source = min(targets, key=lambda k: targets[k][0])
