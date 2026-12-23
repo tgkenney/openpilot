@@ -87,6 +87,12 @@ sections:
     description: Pre-arm low-speed left/right turn desire and steering help from the active navigation route when approaching
       a left or right turn. Separate from speed hints; only active below the lane turn speed and with an active route.
       A blinker-signalled turn still takes precedence.
+  - key: NavRouteSteeringHints
+    widget: toggle
+    title: Navigation steering hints
+    description: During a low-speed navigation turn, use the route's upcoming curvature as an additional steering reference
+      so the truck keeps following the corner even when the camera cannot see the rest of it. Requires an active route and
+      a turn desire (blinker or Navigation turn hints); respects the existing steering limits and turn caps.
 - id: test_maneuvers
   title: Test Maneuvers
   description: 'DANGER: enabling these maneuvers replaces normal driving behavior with deterministic test sequences. Each

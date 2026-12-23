@@ -6,6 +6,7 @@ from openpilot.cereal import log
 from opendbc.car.structs import car
 import openpilot.cereal.messaging as messaging
 from openpilot.common.constants import CV
+from openpilot.common.gps import get_gps_location_service
 from openpilot.common.params import Params
 from openpilot.common.realtime import config_realtime_process, DT_CTRL, Priority, Ratekeeper
 from openpilot.common.swaglog import cloudlog
@@ -29,6 +30,7 @@ from openpilot.selfdrive.locationd.helpers import PoseCalibrator, Pose
 from openpilot.sunnypilot.selfdrive.controls.controlsd_ext import ControlsExt
 from openpilot.sunnypilot.selfdrive.controls.lib.rivian_offtrack import offtrack_curvature
 from openpilot.sunnypilot.selfdrive.controls.lib.lane_turn_gain import LaneTurnGain, plan_curvature
+from openpilot.sunnypilot.selfdrive.controls.lib.nav_route_hints import NavRouteSteeringHints
 
 State = log.SelfdriveState.OpenpilotState
 LaneChangeState = log.LaneChangeState
@@ -49,10 +51,15 @@ class Controls(ControlsExt):
 
     self.CI = interfaces[self.CP.carFingerprint](self.CP, self.CP_SP)
 
+    self.gps_location_service = get_gps_location_service(self.params)
     self.sm = messaging.SubMaster(['lateralDelay', 'vehicleParameters', 'lateralTorqueParameters', 'modelV2', 'selfdriveState',
                                    'extrinsicsCalibration', 'deviceMotion', 'longitudinalPlan', 'lateralManeuverPlan', 'carState', 'carOutput',
-                                   'driverMonitoringState', 'onroadEvents', 'driverAssistance', 'modelDataV2SP'] + self.sm_services_ext,
-                                  poll='selfdriveState')
+                                   'driverMonitoringState', 'onroadEvents', 'driverAssistance', 'modelDataV2SP',
+                                   'navRoute', self.gps_location_service] + self.sm_services_ext,
+                                  poll='selfdriveState',
+                                  ignore_alive=['navRoute', self.gps_location_service],
+                                  ignore_avg_freq=['navRoute', self.gps_location_service],
+                                  ignore_valid=['navRoute', self.gps_location_service])
     self.pm = messaging.PubMaster(['carControl', 'controlsState'] + self.pm_services_ext)
 
     self.steer_limited_by_safety = False
@@ -60,6 +67,7 @@ class Controls(ControlsExt):
     self.desired_curvature = 0.0
     self.offtrack_gain = 0.0
     self.lane_turn_gain = LaneTurnGain()
+    self.nav_steering_hints = NavRouteSteeringHints(self.gps_location_service)
     self.lane_guard = LaneGuard(TUNES.get(self.CP.brand, STOCK))
     self.lane_guard_enabled = self.left_hand_traffic = False
 
@@ -166,6 +174,7 @@ class Controls(ControlsExt):
     lane_guard_curvature = self.lane_guard.update(CS.vEgo, model_v2, self.lane_guard_enabled and CC.latActive,
                                                   CS.leftBlinker or CS.rightBlinker, self.left_hand_traffic,
                                                   driver_steering=CS.steeringPressed)
+    self.nav_steering_hints.update(self.sm, CS.vEgo, CC.latActive)
     if self.sm.valid['lateralManeuverPlan']:
       new_desired_curvature = self.sm['lateralManeuverPlan'].desiredCurvature if CC.latActive else self.curvature
     else:
@@ -173,8 +182,9 @@ class Controls(ControlsExt):
     if CC.latActive:
       lane_turn_direction = self.sm['modelDataV2SP'].laneTurnDirection if self.sm.alive['modelDataV2SP'] else None
       plan_k = plan_curvature(list(model_v2.orientationRate.t), list(model_v2.orientationRate.z), list(model_v2.velocity.x))
+      route_k = self.nav_steering_hints.output_curvature if self.nav_steering_hints.is_active else None
       new_desired_curvature = self.lane_turn_gain.update(new_desired_curvature, CS.vEgo, lane_turn_direction,
-                                                         not self.sm.valid['lateralManeuverPlan'], plan_k)
+                                                         not self.sm.valid['lateralManeuverPlan'], plan_k, route_k=route_k)
       new_desired_curvature = offtrack_curvature(new_desired_curvature, self.CP.wheelbase, self.offtrack_gain)
     else:
       self.lane_turn_gain.reset()

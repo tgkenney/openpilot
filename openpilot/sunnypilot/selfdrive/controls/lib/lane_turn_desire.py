@@ -38,14 +38,15 @@ class LaneTurnController:
     self.param_read_counter += 1
 
   def update_lane_turn(self, blindspot_left: bool, blindspot_right: bool, left_blinker: bool, right_blinker: bool, v_ego: float,
-                       nav_instruction=None) -> None:
+                       nav_instruction=None, nav_geometry=None) -> None:
     if left_blinker and not right_blinker and v_ego < self.lane_turn_value and not blindspot_left:
       self.turn_direction = TurnDirection.turnLeft
     elif right_blinker and not left_blinker and v_ego < self.lane_turn_value and not blindspot_right:
       self.turn_direction = TurnDirection.turnRight
     else:
       self.turn_direction = TurnDirection.none
-    self.nav_turn_direction, _ = parse_turn_hint(nav_instruction, v_ego, self.lane_turn_value, self.nav_enabled)
+    self.nav_turn_direction, _ = parse_turn_hint(nav_instruction, v_ego, self.lane_turn_value, self.nav_enabled,
+                                                 geometry=nav_geometry)
 
   def using_navigation(self) -> bool:
     blinker_turn = self.enabled and self.turn_direction != TurnDirection.none

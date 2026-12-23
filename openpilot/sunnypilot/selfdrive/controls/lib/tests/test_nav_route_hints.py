@@ -13,8 +13,11 @@ from openpilot.sunnypilot.selfdrive.controls.lib.longitudinal_planner import Lon
 from openpilot.sunnypilot.selfdrive.controls.lib.nav_route_hints import (
   MAX_OFF_ROUTE,
   NAV_ROUTE_HINTS_PARAM,
+  NAV_STEERING_HINTS_PARAM,
   ROUTE_TIMEOUT,
   NavRouteSpeedHints,
+  NavRouteSteeringHints,
+  build_curvature_profile,
   build_curve_speed_profile,
   required_speed,
 )
@@ -78,6 +81,17 @@ class TestCurveSpeedProfile(OpenpilotTestCase):
     assert len(finite) > 0
     # sqrt(1.8 * 60) ~= 10.4 m/s; the sampled chord estimate should be close.
     assert 8.5 < float(np.median(finite)) < 12.0
+
+  def test_signed_curvature_is_positive_right_negative_left(self):
+    s, k = build_curvature_profile(curve_route(approach_m=0.0, radius=60.0))
+    finite = k[np.abs(k) > 0.005]
+    assert len(finite) > 0 and float(np.median(finite)) > 0.0  # curve_route is a right-hand arc
+    # Mirror to the left and the sign flips.
+    left = curve_route(approach_m=0.0, radius=60.0).copy()
+    left[:, 0] *= -1.0
+    _, kl = build_curvature_profile(left)
+    finitel = kl[np.abs(kl) > 0.005]
+    assert len(finitel) > 0 and float(np.median(finitel)) < 0.0
 
   def test_required_speed_accounts_for_braking_distance(self):
     s = np.array([0.0, 50.0, 100.0])
@@ -183,6 +197,40 @@ class TestNavRouteSpeedHints(OpenpilotTestCase):
     sm = FakeSM(route=[], gps=SimpleNamespace(hasFix=True, latitude=0.0, longitude=0.0), updated_nav=True)
     hints.update(sm, 10.0, 0.0, 20.0, True, False, now=101.0)
     assert not hints.is_active and hints.output_v_target == V_CRUISE_UNSET
+
+  def test_steering_hints_enabled_only_with_toggle(self):
+    self.params.put_bool(NAV_STEERING_HINTS_PARAM, True, block=True)
+    hints = NavRouteSteeringHints("gpsLocationExternal")
+    hints.enabled = True
+    route = curve_route(approach_m=0.0, radius=30.0)
+    sm = FakeSM(route=route, gps=SimpleNamespace(hasFix=True, latitude=0.0, longitude=0.0), updated_nav=True)
+    hints.update(sm, v_ego=5.0, lat_active=True, now=100.0)
+    assert hints.is_active
+    assert 0.02 < hints.output_curvature < 0.05
+
+    # Toggle off: no output even with a valid route.
+    hints.enabled = False
+    hints.update(sm, v_ego=5.0, lat_active=True, now=101.0)
+    assert not hints.is_active and hints.output_curvature == 0.0
+
+    # Lateral inactive: no output either.
+    hints.enabled = True
+    hints.update(sm, v_ego=5.0, lat_active=False, now=102.0)
+    assert not hints.is_active and hints.output_curvature == 0.0
+
+  def test_steering_hints_straight_and_off_route(self):
+    self.params.put_bool(NAV_STEERING_HINTS_PARAM, True, block=True)
+    hints = NavRouteSteeringHints("gpsLocationExternal")
+    hints.enabled = True
+    straight = FakeSM(route=straight_route(), gps=SimpleNamespace(hasFix=True, latitude=0.0, longitude=0.0), updated_nav=True)
+    hints.update(straight, v_ego=5.0, lat_active=True, now=100.0)
+    assert not hints.is_active
+
+    off_lon = (MAX_OFF_ROUTE + 20.0) / METERS_PER_DEGREE
+    route = curve_route(approach_m=0.0, radius=30.0)
+    sm = FakeSM(route=route, gps=SimpleNamespace(hasFix=True, latitude=0.0, longitude=off_lon), updated_nav=True)
+    hints.update(sm, v_ego=5.0, lat_active=True, now=101.0)
+    assert not hints.is_active and hints.output_curvature == 0.0
 
   def test_update_targets_selects_nav_route(self):
     hints = make_hints()

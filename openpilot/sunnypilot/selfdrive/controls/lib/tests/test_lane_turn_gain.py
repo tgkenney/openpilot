@@ -13,10 +13,10 @@ LEFT, RIGHT, NONE = TurnDirection.turnLeft, TurnDirection.turnRight, TurnDirecti
 FULL_BLEND_FRAMES = 60  # > 0.5 s at 100 Hz
 
 
-def settle(g, k, v, direction, active=True, frames=FULL_BLEND_FRAMES, plan_k=None):
+def settle(g, k, v, direction, active=True, frames=FULL_BLEND_FRAMES, plan_k=None, route_k=None):
   out = None
   for _ in range(frames):
-    out = g.update(k, v, direction, active, plan_k)
+    out = g.update(k, v, direction, active, plan_k, route_k=route_k)
   return out
 
 
@@ -90,6 +90,29 @@ class TestLaneTurnPlanFollow(unittest.TestCase):
         direction = ev.modelDataV2SP.laneTurnDirection
         out = settle(LaneTurnGain(), k, 3.0, direction, plan_k=p)
       self.assertAlmostEqual(out, p, places=6, msg=name)
+
+  def test_route_curvature_follows_when_plan_is_missing_or_low(self):
+    self.assertAlmostEqual(settle(LaneTurnGain(), -0.025, 3.5, LEFT, plan_k=None, route_k=-0.072), -0.072, places=6)
+    self.assertAlmostEqual(settle(LaneTurnGain(), -0.025, 3.5, LEFT, plan_k=-0.03, route_k=-0.08), -0.08, places=6)
+    self.assertAlmostEqual(settle(LaneTurnGain(), 0.019, 3.5, RIGHT, plan_k=None, route_k=0.14), TURN_RIGHT_MIN_CAP, places=4)
+
+  def test_route_curvature_caps_and_never_loosens(self):
+    self.assertAlmostEqual(settle(LaneTurnGain(), -0.05, 3.0, LEFT, route_k=-0.3), -TURN_PLAN_MAX_CURVATURE, places=6)
+    self.assertEqual(settle(LaneTurnGain(), 0.09, 4.0, RIGHT, route_k=0.05), 0.09)
+    self.assertEqual(settle(LaneTurnGain(), 0.03, 4.0, RIGHT, route_k=-0.08), 0.03)
+    self.assertEqual(settle(LaneTurnGain(), -0.02, 4.0, LEFT, route_k=0.08), -0.02)
+
+  def test_route_curvature_off_or_dropped_has_no_effect(self):
+    g = LaneTurnGain()
+    self.assertEqual(settle(g, 0.02, 3.0, RIGHT, plan_k=0.076), settle(g, 0.02, 3.0, RIGHT, plan_k=0.076, route_k=None))
+    # A route hint that disappears stops contributing.
+    g = LaneTurnGain()
+    self.assertAlmostEqual(settle(g, -0.025, 3.5, LEFT, plan_k=None, route_k=-0.07), -0.07, places=6)
+    self.assertEqual(settle(g, -0.025, 3.5, LEFT, plan_k=None, route_k=None), -0.025)
+
+  def test_route_curvature_respects_speed_window(self):
+    off = settle(LaneTurnGain(), -0.02, TURN_PLAN_SPEED_BP[1] + 0.5, LEFT, route_k=-0.1)
+    self.assertAlmostEqual(off, -0.02, places=6)
 
   def test_plan_lead_reasonable(self):
     self.assertTrue(0.3 <= TURN_PLAN_LEAD <= 1.0)

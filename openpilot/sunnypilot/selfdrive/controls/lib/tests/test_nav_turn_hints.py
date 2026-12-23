@@ -1,15 +1,20 @@
 from types import SimpleNamespace
 
+import numpy as np
+
 from openpilot.cereal import custom, log
 from openpilot.common.params import Params
 from openpilot.common.realtime import DT_MDL
 from openpilot.common.test import OpenpilotTestCase
 from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper
+from openpilot.selfdrive.navigation.route import METERS_PER_DEGREE
 from openpilot.sunnypilot.selfdrive.controls.lib.auto_lane_change import AutoLaneChangeMode
 from openpilot.sunnypilot.selfdrive.controls.lib.lane_turn_desire import LaneTurnController
 from openpilot.sunnypilot.selfdrive.controls.lib.nav_turn_hints import (
+  NAV_TURN_HINTS_PARAM,
   NAV_TURN_MAX_DISTANCE,
   NAV_TURN_PAST_DISTANCE,
+  NavRouteTurnGeometry,
   fresh_nav_instruction,
   parse_turn_hint,
 )
@@ -17,8 +22,12 @@ from openpilot.sunnypilot.selfdrive.controls.lib.nav_turn_hints import (
 TurnDirection = custom.ModelDataV2SP.TurnDirection
 
 
-def instruction(modifier="left", distance=20.0):
-  return SimpleNamespace(maneuverModifier=modifier, maneuverDistance=distance)
+def instruction(modifier="left", distance=20.0, lanes=()):
+  return SimpleNamespace(maneuverModifier=modifier, maneuverDistance=distance, lanes=lanes)
+
+
+def lane(active=True, active_direction=log.NavInstruction.Direction.none, directions=()):
+  return SimpleNamespace(active=active, activeDirection=active_direction, directions=directions)
 
 
 class DummyCarState:
@@ -54,6 +63,30 @@ class TestParseTurnHint(OpenpilotTestCase):
     assert parse_turn_hint(instruction("left", 20.0), 5.0, 8.5, False)[0] == TurnDirection.none
     assert parse_turn_hint(None, 5.0, 8.5, True)[0] == TurnDirection.none
 
+  def test_lane_guidance_fallback_and_precedence(self):
+    left_lane = lane(active_direction=log.NavInstruction.Direction.left)
+    right_lane = lane(active_direction=log.NavInstruction.Direction.right)
+    assert parse_turn_hint(instruction("straight", 20.0, (left_lane,)), 5.0, 8.5, True)[0] == TurnDirection.turnLeft
+    assert parse_turn_hint(instruction("", 20.0, (right_lane,)), 5.0, 8.5, True)[0] == TurnDirection.turnRight
+    # An explicit modifier wins over a conflicting lane arrow.
+    assert parse_turn_hint(instruction("right", 20.0, (left_lane,)), 5.0, 8.5, True)[0] == TurnDirection.turnRight
+    # Ambiguous active lanes are ignored.
+    assert parse_turn_hint(instruction("straight", 20.0, (left_lane, right_lane)), 5.0, 8.5, True)[0] == TurnDirection.none
+
+  def test_geometry_timing_and_agreement(self):
+    # Geometry can trigger earlier than the 1 Hz instruction distance.
+    assert parse_turn_hint(instruction("left", 60.0), 5.0, 8.5, True, geometry=(TurnDirection.turnLeft, 30.0)) == (TurnDirection.turnLeft, 30.0)
+    # Or fill in missing instruction text.
+    assert parse_turn_hint(None, 5.0, 8.5, True, geometry=(TurnDirection.turnRight, 10.0)) == (TurnDirection.turnRight, 10.0)
+    # When they agree, use the closer timing.
+    assert parse_turn_hint(instruction("left", 20.0), 5.0, 8.5, True, geometry=(TurnDirection.turnLeft, 5.0)) == (TurnDirection.turnLeft, 5.0)
+    # Conflicting geometry is ignored.
+    assert parse_turn_hint(instruction("left", 60.0), 5.0, 8.5, True, geometry=(TurnDirection.turnRight, 20.0))[0] == TurnDirection.none
+    # Slight turns do not let geometry override the modifier.
+    assert parse_turn_hint(instruction("slight left", 20.0), 5.0, 8.5, True, geometry=(TurnDirection.turnLeft, 5.0))[0] == TurnDirection.none
+    # Geometry is ignored when the feature is off.
+    assert parse_turn_hint(None, 5.0, 8.5, False, geometry=(TurnDirection.turnLeft, 5.0))[0] == TurnDirection.none
+
 
 class TestFreshInstruction(OpenpilotTestCase):
   def test_freshness_and_validity(self):
@@ -78,6 +111,44 @@ class TestFreshInstruction(OpenpilotTestCase):
     assert fresh_nav_instruction(sm, now=101.0) is None
 
 
+class TestRouteTurnGeometry(OpenpilotTestCase):
+  def setup_method(self):
+    params = Params()
+    params.put_bool(NAV_TURN_HINTS_PARAM, True, block=True)
+
+  @staticmethod
+  def _route():
+    radius = 30.0
+    t = np.linspace(0.0, np.pi / 2.0, 40)
+    x = radius - radius * np.cos(t)
+    y = radius * np.sin(t)
+    return np.column_stack((x / METERS_PER_DEGREE, y / METERS_PER_DEGREE))
+
+  class SM:
+    def __init__(self, route):
+      self.messages = {
+        "navRoute": SimpleNamespace(coordinates=[SimpleNamespace(longitude=float(lon), latitude=float(lat)) for lon, lat in route]),
+        "gpsLocationExternal": SimpleNamespace(hasFix=True, latitude=0.0, longitude=0.0),
+      }
+      self.updated = {"navRoute": True}
+      self.recv_time = {"gpsLocationExternal": 100.0}
+
+    def __getitem__(self, key):
+      return self.messages[key]
+
+  def test_geometry_hint_tracks_route_and_toggle(self):
+    geometry = NavRouteTurnGeometry("gpsLocationExternal")
+    geometry.enabled = True
+    sm = self.SM(self._route())
+    direction, distance = geometry.update(sm, now=100.0)
+    assert direction == TurnDirection.turnRight
+    assert 0.0 <= distance <= NAV_TURN_MAX_DISTANCE
+
+    # Toggle off: no output and no work.
+    geometry.enabled = False
+    assert geometry.update(sm, now=101.0) == (TurnDirection.none, float("inf"))
+
+
 class TestTurnHintController(OpenpilotTestCase):
   def setup_method(self):
     params = Params()
@@ -96,6 +167,16 @@ class TestTurnHintController(OpenpilotTestCase):
     assert controller.get_turn_direction() == TurnDirection.none
 
     controller.update_lane_turn(False, False, False, False, 5.0, nav_instruction=None)
+    assert controller.get_turn_direction() == TurnDirection.none
+
+    # Route geometry can drive the nav direction when the instruction text is missing.
+    controller.update_lane_turn(False, False, False, False, 5.0, nav_instruction=None,
+                                nav_geometry=(TurnDirection.turnRight, 12.0))
+    assert controller.get_turn_direction() == TurnDirection.turnRight
+
+    controller.nav_enabled = False
+    controller.update_lane_turn(False, False, False, False, 5.0, nav_instruction=None,
+                                nav_geometry=(TurnDirection.turnRight, 12.0))
     assert controller.get_turn_direction() == TurnDirection.none
 
   def test_blinker_takes_precedence_when_lane_turn_desire_enabled(self):

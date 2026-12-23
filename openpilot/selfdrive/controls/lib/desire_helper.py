@@ -67,7 +67,7 @@ class DesireHelper:
     return LaneChangeDirection.left if CS.leftBlinker else LaneChangeDirection.right
 
   def update(self, carstate, lateral_active, lane_change_prob, left_edge_detected=False, right_edge_detected=False,
-             nav_instruction=None):
+             nav_instruction=None, nav_geometry=None):
     self.alc.update_params()
     self.lane_turn_controller.update_params()
     v_ego = carstate.vEgo
@@ -81,7 +81,7 @@ class DesireHelper:
     # Lane turn controller update
     self.lane_turn_controller.update_lane_turn(blindspot_left=carstate.leftBlindspot, blindspot_right=carstate.rightBlindspot,
                                                left_blinker=carstate.leftBlinker, right_blinker=carstate.rightBlinker, v_ego=v_ego,
-                                               nav_instruction=nav_instruction)
+                                               nav_instruction=nav_instruction, nav_geometry=nav_geometry)
     self.lane_turn_direction = self.lane_turn_controller.get_turn_direction()
     nav_turn = self.lane_turn_controller.using_navigation()
     self.turn_cooldown = max(0., self.turn_cooldown - DT_MDL)

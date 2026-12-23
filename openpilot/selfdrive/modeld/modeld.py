@@ -32,6 +32,7 @@ from openpilot.cereal.visionipc import VisionStreamType
 from msgq.visionipc import VisionIpcClient, VisionBuf
 from opendbc.car.car_helpers import get_demo_car_params
 from openpilot.common.swaglog import cloudlog
+from openpilot.common.gps import get_gps_location_service
 from openpilot.common.params import Params
 from openpilot.common.hardware.usb import cable_connected, usb_host_connected
 from openpilot import jetlink_adapter
@@ -41,7 +42,7 @@ from openpilot.common.transformations.camera import DEVICE_CAMERAS
 from openpilot.system.camerad.cameras.nv12_info import get_nv12_info
 from openpilot.common.transformations.model import get_warp_matrix
 from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper
-from openpilot.sunnypilot.selfdrive.controls.lib.nav_turn_hints import fresh_nav_instruction
+from openpilot.sunnypilot.selfdrive.controls.lib.nav_turn_hints import NavRouteTurnGeometry, fresh_nav_instruction
 from openpilot.selfdrive.controls.lib.drive_helpers import get_accel_from_plan, should_stop, smooth_value, get_curvature_from_plan
 from openpilot.selfdrive.modeld.parse_model_outputs import Parser
 from openpilot.selfdrive.modeld.fill_model_msg import fill_model_msg, fill_driving_model_data, fill_pose_msg, PublishState
@@ -260,6 +261,7 @@ def main(demo=False):
     from tinygrad.runtime.ops_amd import AMDDevice
     AMDDevice.wait_timeout_ms = 3000
   params = Params()
+  gps_location_service = get_gps_location_service(params)
   params.put_bool("ChestnutLoading", CHESTNUT)
   params.remove("ChestnutActive")
 
@@ -333,8 +335,10 @@ def main(demo=False):
   pub_socks = ["modelV2", "drivingModelData", "cameraOdometry", "modelDataV2SP"] + (["chestnutGpuState"] if CHESTNUT else [])
   pm = PubMaster(pub_socks)
   sm = SubMaster(["deviceState", "carState", "narrowRoadCameraState", "extrinsicsCalibration", "driverMonitoringState",
-                  "carControl", "controlsState", "lateralDelay", "navInstruction"],
-                 ignore_alive=["navInstruction"], ignore_avg_freq=["navInstruction"], ignore_valid=["navInstruction"])
+                  "carControl", "controlsState", "lateralDelay", "navInstruction", "navRoute", gps_location_service],
+                 ignore_alive=["navInstruction", "navRoute", gps_location_service],
+                 ignore_avg_freq=["navInstruction", "navRoute", gps_location_service],
+                 ignore_valid=["navInstruction", "navRoute", gps_location_service])
 
   publish_state = PublishState()
   params = Params()
@@ -365,6 +369,7 @@ def main(demo=False):
   prev_action = log.ModelDataV2.Action()
 
   DH = DesireHelper()
+  nav_turn_geometry = NavRouteTurnGeometry(gps_location_service)
   RELC = RoadEdgeLaneChangeController()
 
   while True:
@@ -492,7 +497,7 @@ def main(demo=False):
       lane_change_prob = l_lane_change_prob + r_lane_change_prob
       left_edge, right_edge = RELC.update_and_fill(modelv2_send.modelV2, mdv2sp_send.modelDataV2SP, v_ego)
       DH.update(sm['carState'], sm['carControl'].latActive, lane_change_prob, left_edge, right_edge,
-                nav_instruction=fresh_nav_instruction(sm))
+                nav_instruction=fresh_nav_instruction(sm), nav_geometry=nav_turn_geometry.update(sm))
       modelv2_send.modelV2.meta.laneChangeState = DH.lane_change_state
       modelv2_send.modelV2.meta.laneChangeDirection = DH.lane_change_direction
       mdv2sp_send.valid = modelv2_send.valid

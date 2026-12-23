@@ -1,9 +1,12 @@
-"""Route-derived speed hints for longitudinal planning.
+"""Route-derived hints for longitudinal and lateral control.
 
-When navigation has an active route and the driver is following it, look ahead
-along navRoute and cap the cruise target speed ahead of curves so the car slows
-before the curve instead of reacting to it. This only provides a speed target
-for the longitudinal planner; it does not touch lateral control.
+Speed hints: when navigation has an active route and the driver is following it,
+look ahead along navRoute and cap the cruise target speed ahead of curves so the
+car slows before the curve instead of reacting to it.
+
+Steering hints: expose the signed curvature of the route a short time ahead for
+the low-speed turn controller, so it has a map-based reference for turns the
+camera can no longer see.
 """
 import math
 import time
@@ -17,6 +20,7 @@ from openpilot.selfdrive.navigation.route import METERS_PER_DEGREE, RouteTracker
 from openpilot.sunnypilot import PARAMS_UPDATE_PERIOD
 
 NAV_ROUTE_HINTS_PARAM = "NavRouteSpeedHints"
+NAV_STEERING_HINTS_PARAM = "NavRouteSteeringHints"
 
 # Tuning. Keep these conservative: a route hint should feel like gentle anticipation, not sudden braking.
 MAX_LAT_ACCEL = 1.8         # m/s^2 lateral acceleration target through curves
@@ -29,17 +33,19 @@ ROUTE_TIMEOUT = 15.0        # s without a navRoute resend -> assume navigation s
 MAX_OFF_ROUTE = 35.0        # m GPS distance from the route -> ignore an unmatched route
 MIN_ROUTE_LENGTH = 8.0      # m
 MIN_CURVATURE = 1e-5        # 1/m; below this treat as straight
+MIN_STEERING_CURVATURE = 0.005  # 1/m; below this a steering hint is not active
+STEERING_LOOKAHEAD_TIME = 0.4   # s ahead to read the route curvature
+STEERING_MIN_LOOKAHEAD = 4.0    # m
 
 
 def wrap_angle(angle: np.ndarray) -> np.ndarray:
   return (angle + np.pi) % (2.0 * np.pi) - np.pi
 
 
-def build_curve_speed_profile(route: np.ndarray, step: float = CURVE_STEP, window: float = CURVE_WINDOW) -> tuple[np.ndarray, np.ndarray]:
-  """Return (distance_along_route, curve_speed) samples for a (lon, lat) polyline.
+def build_curvature_profile(route: np.ndarray, step: float = CURVE_STEP, window: float = CURVE_WINDOW) -> tuple[np.ndarray, np.ndarray]:
+  """Return (distance_along_route, signed_curvature) samples for a (lon, lat) polyline.
 
-  curve_speed is the speed corresponding to MAX_LAT_ACCEL through the local curvature,
-  or inf on straight stretches.
+  Sign matches controls / LaneTurnGain: positive = right turn, negative = left turn.
   """
   route = np.asarray(route, dtype=np.float64)
   if route.ndim != 2 or len(route) < 2 or route.shape[1] != 2:
@@ -72,14 +78,25 @@ def build_curve_speed_profile(route: np.ndarray, step: float = CURVE_STEP, windo
   curvature = np.zeros_like(s)
   h_in = np.arctan2(dy_in, dx_in)
   h_out = np.arctan2(dy_out, dx_out)
-  dtheta = np.abs(wrap_angle(h_out - h_in))
   # The two chords' directions are the tangents at the midpoints of the halves, half a window apart.
+  # Heading increases left (CCW east/north), so negate to get positive = right.
   arc = np.maximum(0.5 * (len_in + len_out), 1e-6)
-  curvature[valid] = dtheta[valid] / arc[valid]
+  curvature[valid] = -wrap_angle(h_out - h_in)[valid] / arc[valid]
+  return s, curvature
 
+
+def build_curve_speed_profile(route: np.ndarray, step: float = CURVE_STEP, window: float = CURVE_WINDOW) -> tuple[np.ndarray, np.ndarray]:
+  """Return (distance_along_route, curve_speed) samples for a (lon, lat) polyline.
+
+  curve_speed is the speed corresponding to MAX_LAT_ACCEL through the local curvature,
+  or inf on straight stretches.
+  """
+  s, curvature = build_curvature_profile(route, step=step, window=window)
+  if not len(s):
+    return s, np.empty(0)
   v_curve = np.full_like(s, np.inf)
-  curvy = curvature > MIN_CURVATURE
-  v_curve[curvy] = np.sqrt(MAX_LAT_ACCEL / curvature[curvy])
+  curvy = np.abs(curvature) > MIN_CURVATURE
+  v_curve[curvy] = np.sqrt(MAX_LAT_ACCEL / np.abs(curvature[curvy]))
   v_curve = np.maximum(v_curve, MIN_CURVE_SPEED)
   return s, v_curve
 
@@ -101,12 +118,112 @@ def required_speed(s: np.ndarray, v_curve: np.ndarray, progress: float, lookahea
   return float(np.min(allowed))
 
 
+class RouteHintTracker:
+  """Tracks navRoute + GPS progress with the safety gates shared by route hints."""
+
+  def __init__(self, gps_location_service: str | None = None):
+    self.gps_location_service = gps_location_service
+    self._route: np.ndarray | None = None
+    self._tracker: RouteTracker | None = None
+    self._route_updated_at = 0.0
+    self._last_nav_time = 0
+
+  @property
+  def route(self) -> np.ndarray | None:
+    return self._route
+
+  @property
+  def tracker(self) -> RouteTracker | None:
+    return self._tracker
+
+  def set_route(self, route: np.ndarray | None) -> bool:
+    """Store a new route; returns True when the route actually changed."""
+    if route is not None:
+      route = np.asarray(route, dtype=np.float64)
+      if route.ndim != 2 or len(route) < 2 or route.shape[1] != 2 or not np.isfinite(route).all():
+        route = None
+    if route is not None and self._route is not None and np.array_equal(route, self._route):
+      return False  # periodic navRoute resend: keep route progress and derived profiles
+    self._route = route
+    self._tracker = RouteTracker(route) if route is not None else None
+    return True
+
+  def reset(self) -> None:
+    self._route = None
+    self._tracker = None
+    self._route_updated_at = 0.0
+    self._last_nav_time = 0
+
+  def update_route(self, sm, now: float) -> tuple[bool, bool]:
+    """Read navRoute if new and time it out; returns (route_fresh, route_changed)."""
+    updated = getattr(sm, "updated", None)
+    try:
+      route_updated = bool(updated and updated.get("navRoute", False))
+    except AttributeError:
+      route_updated = False
+    # logMonoTime survives SubMaster.update() calls where the polled service didn't update.
+    log_times = getattr(sm, "logMonoTime", None)
+    if isinstance(log_times, dict):
+      nav_time = log_times.get("navRoute", 0)
+      if nav_time and nav_time != self._last_nav_time:
+        self._last_nav_time = nav_time
+        route_updated = True
+
+    changed = False
+    if route_updated:
+      route = None
+      try:
+        coords = sm["navRoute"].coordinates
+        route = np.array([(c.longitude, c.latitude) for c in coords], dtype=np.float64).reshape((-1, 2))
+        if len(route) < 2 or not np.isfinite(route).all():
+          route = None
+      except (AttributeError, KeyError, TypeError, ValueError):
+        route = None
+      changed = self.set_route(route)
+      self._route_updated_at = now
+
+    fresh = self._route is not None and self._tracker is not None
+    if fresh and now - self._route_updated_at > ROUTE_TIMEOUT:
+      self.set_route(None)
+      fresh = False
+      changed = True
+    return fresh, changed
+
+  def update_progress(self, sm, now: float) -> float | None:
+    """Project a fresh, on-route GPS fix onto the route; None when unusable."""
+    if self._tracker is None or not self.gps_location_service:
+      return None
+    try:
+      gps = sm[self.gps_location_service]
+    except (KeyError, TypeError):
+      return None
+    if not getattr(gps, "hasFix", True):
+      return None
+    lat, lon = float(gps.latitude), float(gps.longitude)
+    if not (math.isfinite(lat) and math.isfinite(lon)):
+      return None
+    recv_time = getattr(sm, "recv_time", None)
+    if isinstance(recv_time, dict):
+      gps_recv = recv_time.get(self.gps_location_service)
+      if gps_recv is not None and now - gps_recv > 2.0:
+        return None
+    try:
+      snapped_lon, snapped_lat, _ = self._tracker.snap(lon, lat)
+    except (ValueError, TypeError):
+      return None
+    off_route = math.hypot((snapped_lon - lon) * math.cos(math.radians(lat)), snapped_lat - lat) * METERS_PER_DEGREE
+    if off_route > MAX_OFF_ROUTE:
+      return None
+    progress = self._tracker.progress
+    return progress if math.isfinite(progress) else None
+
+
 class NavRouteSpeedHints:
   """Longitudinal speed target derived from the active navigation route."""
 
   def __init__(self, gps_location_service: str | None = None):
     self.params = Params()
-    self.gps_location_service = gps_location_service
+    self._route_hints = RouteHintTracker(gps_location_service)
     self.frame = 0
     self.enabled = False
     self.is_enabled = False
@@ -114,38 +231,24 @@ class NavRouteSpeedHints:
     self.v_target = 0.0
     self.output_v_target = V_CRUISE_UNSET
     self.output_a_target = 0.0
-
-    self._route: np.ndarray | None = None
-    self._tracker: RouteTracker | None = None
     self._profile_s = np.empty(0)
     self._profile_v_curve = np.empty(0)
-    self._route_updated_at = 0.0
-    self._last_nav_time = 0
     self._read_params()
 
   def _read_params(self) -> None:
     self.enabled = self.params.get_bool(NAV_ROUTE_HINTS_PARAM)
 
-  def _set_route(self, route: np.ndarray | None) -> None:
-    if route is not None and self._route is not None and np.array_equal(route, self._route):
-      return  # periodic navRoute resend: keep the profile and route progress
-    self._route = route
-    if route is None or len(route) < 2:
-      self._route = None
-      self._tracker = None
+  def _set_profile(self, route: np.ndarray | None) -> None:
+    if route is None:
       self._profile_s = np.empty(0)
       self._profile_v_curve = np.empty(0)
       return
-    self._tracker = RouteTracker(route)
     self._profile_s, self._profile_v_curve = build_curve_speed_profile(route)
 
   def reset(self) -> None:
-    self._route = None
-    self._tracker = None
+    self._route_hints.reset()
     self._profile_s = np.empty(0)
     self._profile_v_curve = np.empty(0)
-    self._route_updated_at = 0.0
-    self._last_nav_time = 0
     self.is_active = False
     self.output_v_target = V_CRUISE_UNSET
     self.output_a_target = 0.0
@@ -164,63 +267,17 @@ class NavRouteSpeedHints:
       return
 
     now = time.monotonic() if now is None else now
-    updated = getattr(sm, "updated", None)
-    try:
-      route_updated = bool(updated and updated.get("navRoute", False))
-    except AttributeError:
-      route_updated = False
-    # logMonoTime survives SubMaster.update() calls where modelV2 (the polled service) didn't update.
-    log_times = getattr(sm, "logMonoTime", None)
-    if isinstance(log_times, dict):
-      nav_time = log_times.get("navRoute", 0)
-      if nav_time and nav_time != self._last_nav_time:
-        self._last_nav_time = nav_time
-        route_updated = True
-    if route_updated:
-      try:
-        coords = sm["navRoute"].coordinates
-        route = np.array([(c.longitude, c.latitude) for c in coords], dtype=np.float64).reshape((-1, 2))
-        if len(route) < 2 or not np.isfinite(route).all():
-          route = None
-      except (AttributeError, KeyError, TypeError, ValueError):
-        route = None
-      self._set_route(route)
-      self._route_updated_at = now
-
-    if self._route is None or self._tracker is None or not len(self._profile_s):
+    fresh, changed = self._route_hints.update_route(sm, now)
+    if changed:
+      self._set_profile(self._route_hints.route)
+    if not fresh or not len(self._profile_s):
       return
-    if now - self._route_updated_at > ROUTE_TIMEOUT:
-      self._set_route(None)
-      return
-    if not long_enabled or long_override or not self.gps_location_service:
+    if not long_enabled or long_override:
       return
 
-    try:
-      gps = sm[self.gps_location_service]
-    except (KeyError, TypeError):
+    progress = self._route_hints.update_progress(sm, now)
+    if progress is None:
       return
-    if not getattr(gps, "hasFix", True):
-      return
-    lat, lon = float(gps.latitude), float(gps.longitude)
-    if not (math.isfinite(lat) and math.isfinite(lon)):
-      return
-    recv_time = getattr(sm, "recv_time", None)
-    if isinstance(recv_time, dict):
-      gps_recv = recv_time.get(self.gps_location_service)
-      if gps_recv is not None and now - gps_recv > 2.0:
-        return
-
-    try:
-      snapped_lon, snapped_lat, _ = self._tracker.snap(lon, lat)
-    except (ValueError, TypeError):
-      return
-    off_route = math.hypot((snapped_lon - lon) * math.cos(math.radians(lat)), snapped_lat - lat) * METERS_PER_DEGREE
-    if off_route > MAX_OFF_ROUTE:
-      return
-    progress = self._tracker.progress
-    if not math.isfinite(progress):
-      return
-
     v_target = required_speed(self._profile_s, self._profile_v_curve, progress)
     if not math.isfinite(v_target):
       return
@@ -231,3 +288,64 @@ class NavRouteSpeedHints:
     self.v_target = v_target
     self.is_active = True
     self.output_v_target = v_target
+
+
+class NavRouteSteeringHints:
+  """Signed route curvature a short time ahead for low-speed turn steering."""
+
+  def __init__(self, gps_location_service: str | None = None):
+    self.params = Params()
+    self._route_hints = RouteHintTracker(gps_location_service)
+    self.frame = 0
+    self.enabled = False
+    self.is_enabled = False
+    self.is_active = False
+    self.output_curvature = 0.0
+    self._profile_s = np.empty(0)
+    self._profile_curvature = np.empty(0)
+    self._read_params()
+
+  def _read_params(self) -> None:
+    self.enabled = self.params.get_bool(NAV_STEERING_HINTS_PARAM)
+
+  def _set_profile(self, route: np.ndarray | None) -> None:
+    if route is None:
+      self._profile_s = np.empty(0)
+      self._profile_curvature = np.empty(0)
+      return
+    self._profile_s, self._profile_curvature = build_curvature_profile(route)
+
+  def reset(self) -> None:
+    self._route_hints.reset()
+    self._profile_s = np.empty(0)
+    self._profile_curvature = np.empty(0)
+    self.is_active = False
+    self.output_curvature = 0.0
+
+  def update(self, sm, v_ego: float, lat_active: bool, now: float | None = None) -> None:
+    self.frame += 1
+    if self.frame % max(1, int(PARAMS_UPDATE_PERIOD / DT_MDL)) == 0:
+      self._read_params()
+
+    self.is_enabled = self.enabled
+    self.is_active = False
+    self.output_curvature = 0.0
+    if not self.enabled or not lat_active or not math.isfinite(v_ego):
+      return
+
+    now = time.monotonic() if now is None else now
+    fresh, changed = self._route_hints.update_route(sm, now)
+    if changed:
+      self._set_profile(self._route_hints.route)
+    if not fresh or not len(self._profile_s):
+      return
+
+    progress = self._route_hints.update_progress(sm, now)
+    if progress is None:
+      return
+    lookahead = max(STEERING_MIN_LOOKAHEAD, max(v_ego, 0.0) * STEERING_LOOKAHEAD_TIME)
+    curvature = float(np.interp(progress + lookahead, self._profile_s, self._profile_curvature))
+    if not math.isfinite(curvature):
+      return
+    self.output_curvature = curvature
+    self.is_active = abs(curvature) > MIN_STEERING_CURVATURE
