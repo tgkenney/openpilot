@@ -151,6 +151,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"NavMapboxToken", {PERSISTENT | DONT_LOG, STRING}},
     {"NavOwnMapboxEnabled", {PERSISTENT, BOOL, "0"}},
     {"NavRouteSpeedHints", {PERSISTENT, BOOL, "0"}},
+    {"NavTurnHints", {PERSISTENT, BOOL, "0"}},
     {"NavigationEnabled", {PERSISTENT, BOOL, "0"}},
     {"Offroad_ChestnutModelError", {CLEAR_ON_MANAGER_START, JSON}},
     {"Offroad_Pairing", {CLEAR_ON_MANAGER_START, JSON}},

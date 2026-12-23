@@ -88,14 +88,15 @@ def required_speed(s: np.ndarray, v_curve: np.ndarray, progress: float, lookahea
   """The speed allowed at progress so the car can slow to each upcoming curve speed."""
   if len(s) == 0:
     return math.inf
-  ahead = (s >= progress) & (s <= progress + lookahead)
-  if not np.any(ahead):
+  lo = int(np.searchsorted(s, progress, side="left"))
+  hi = int(np.searchsorted(s, progress + lookahead, side="right"))
+  if lo >= hi:
     return math.inf
-  vc = v_curve[ahead]
+  vc = v_curve[lo:hi]
   finite = np.isfinite(vc)
   if not np.any(finite):
     return math.inf
-  dist = s[ahead][finite] - progress
+  dist = s[lo:hi][finite] - progress
   allowed = np.sqrt(vc[finite] ** 2 + 2.0 * BRAKE_DECEL * np.maximum(dist, 0.0))
   return float(np.min(allowed))
 

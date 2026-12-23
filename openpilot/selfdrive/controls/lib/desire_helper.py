@@ -66,7 +66,8 @@ class DesireHelper:
   def get_lane_change_direction(CS):
     return LaneChangeDirection.left if CS.leftBlinker else LaneChangeDirection.right
 
-  def update(self, carstate, lateral_active, lane_change_prob, left_edge_detected=False, right_edge_detected=False):
+  def update(self, carstate, lateral_active, lane_change_prob, left_edge_detected=False, right_edge_detected=False,
+             nav_instruction=None):
     self.alc.update_params()
     self.lane_turn_controller.update_params()
     v_ego = carstate.vEgo
@@ -79,13 +80,16 @@ class DesireHelper:
 
     # Lane turn controller update
     self.lane_turn_controller.update_lane_turn(blindspot_left=carstate.leftBlindspot, blindspot_right=carstate.rightBlindspot,
-                                               left_blinker=carstate.leftBlinker, right_blinker=carstate.rightBlinker, v_ego=v_ego)
+                                               left_blinker=carstate.leftBlinker, right_blinker=carstate.rightBlinker, v_ego=v_ego,
+                                               nav_instruction=nav_instruction)
     self.lane_turn_direction = self.lane_turn_controller.get_turn_direction()
+    nav_turn = self.lane_turn_controller.using_navigation()
     self.turn_cooldown = max(0., self.turn_cooldown - DT_MDL)
     turn_signalled = self.lane_turn_direction != TurnDirection.none
-    if not turn_signalled:
+    if not turn_signalled or nav_turn:
       self.turn_suppressed = False
     elif not self.prev_turn_signalled and self.turn_cooldown > 0.:
+      # A blinker coming back on right after a turn is a likely second blink; a route move may be a real next turn.
       self.turn_suppressed = True
     self.prev_turn_signalled = turn_signalled
     if self.turn_suppressed:

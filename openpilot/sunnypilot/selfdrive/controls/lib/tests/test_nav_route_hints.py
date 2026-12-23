@@ -130,6 +130,32 @@ class TestNavRouteSpeedHints(OpenpilotTestCase):
     hints.update(sm, v_ego=8.0, a_ego=0.0, v_cruise=8.0, long_enabled=True, long_override=False, now=100.0)
     assert not hints.is_active
 
+  def test_target_decreases_as_curve_gets_closer(self):
+    route = curve_route(approach_m=150.0, radius=60.0)
+    far = make_hints()
+    far.update(FakeSM(route=route, gps=SimpleNamespace(hasFix=True, latitude=0.0, longitude=0.0), updated_nav=True),
+               10.0, 0.0, 30.0, True, False, now=100.0)
+    near = make_hints()
+    lat_near = 90.0 / METERS_PER_DEGREE
+    near.update(FakeSM(route=route, gps=SimpleNamespace(hasFix=True, latitude=lat_near, longitude=0.0), updated_nav=True),
+                10.0, 0.0, 30.0, True, False, now=100.0)
+    assert far.is_active and near.is_active
+    assert near.output_v_target < far.output_v_target
+
+  def test_stale_gps_and_log_monotime_route_update(self):
+    route = curve_route(approach_m=0.0, radius=60.0)
+    hints = make_hints()
+    stale_gps = FakeSM(route=route, gps=SimpleNamespace(hasFix=True, latitude=0.0, longitude=0.0),
+                       updated_nav=True, recv_time={"gpsLocationExternal": 90.0})
+    hints.update(stale_gps, 10.0, 0.0, 20.0, True, False, now=100.0)
+    assert not hints.is_active
+
+    hints = make_hints()
+    sm = FakeSM(route=route, gps=SimpleNamespace(hasFix=True, latitude=0.0, longitude=0.0), updated_nav=False)
+    sm.logMonoTime = {"navRoute": 123}
+    hints.update(sm, 10.0, 0.0, 20.0, True, False, now=100.0)
+    assert hints.is_active and hints.output_v_target < 20.0
+
   def test_off_route_stale_and_cleared(self):
     route = curve_route(approach_m=0.0, radius=60.0)
     hints = make_hints()

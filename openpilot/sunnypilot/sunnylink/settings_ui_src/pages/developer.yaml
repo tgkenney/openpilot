@@ -81,6 +81,12 @@ sections:
     description: Slow down ahead of curves on the active navigation route using route geometry. Only provides a speed target
       to the longitudinal planner; it does not steer, and has no effect without an active route or when the driver overrides
       the speed.
+  - key: NavTurnHints
+    widget: toggle
+    title: Navigation turn hints
+    description: Pre-arm low-speed left/right turn desire and steering help from the active navigation route when approaching
+      a left or right turn. Separate from speed hints; only active below the lane turn speed and with an active route.
+      A blinker-signalled turn still takes precedence.
 - id: test_maneuvers
   title: Test Maneuvers
   description: 'DANGER: enabling these maneuvers replaces normal driving behavior with deterministic test sequences. Each

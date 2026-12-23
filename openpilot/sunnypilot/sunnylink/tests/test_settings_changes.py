@@ -187,6 +187,11 @@ class TestNavigationSettings(OpenpilotTestCase):
     assert item is not None
     assert item.get("widget") == "toggle"
 
+  def test_turn_hints_toggle(self, schema):
+    item = _find_item(schema, "NavTurnHints")
+    assert item is not None
+    assert item.get("widget") == "toggle"
+
 
 class TestValidator(OpenpilotTestCase):
   def test_validator_accepts_real_json(self):
