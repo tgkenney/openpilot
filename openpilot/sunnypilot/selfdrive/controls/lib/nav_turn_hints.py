@@ -17,6 +17,7 @@ NAV_TURN_MAX_DISTANCE = 45.0   # m before the maneuver
 NAV_TURN_PAST_DISTANCE = 10.0  # m past the maneuver (navd holds the step until about -10 m)
 NAV_INSTRUCTION_STALE = 2.5    # s; navd publishes at 1 Hz, so this drops the hint soon after navigation stops
 TURN_GEOMETRY_MIN_CURVATURE = 0.02  # 1/m; same threshold as LaneTurnGain's TURN_PLAN_MIN_CURVATURE
+TURN_RUN_BACKTRACK = 60.0          # m behind progress to look for the turn currently being followed
 
 
 def fresh_nav_instruction(sm, now: float | None = None, timeout: float = NAV_INSTRUCTION_STALE):
@@ -142,6 +143,7 @@ class NavRouteTurnGeometry:
     self.distance = math.inf
     self._profile_s = np.empty(0)
     self._profile_curvature = np.empty(0)
+    self._profile_curvy = np.empty(0, dtype=bool)
     self._read_params()
 
   def _read_params(self) -> None:
@@ -151,30 +153,39 @@ class NavRouteTurnGeometry:
     if route is None:
       self._profile_s = np.empty(0)
       self._profile_curvature = np.empty(0)
+      self._profile_curvy = np.empty(0, dtype=bool)
       return
     self._profile_s, self._profile_curvature = build_curvature_profile(route)
+    self._profile_curvy = np.abs(self._profile_curvature) >= TURN_GEOMETRY_MIN_CURVATURE
 
   def reset(self) -> None:
     self._route_hints.reset()
     self._profile_s = np.empty(0)
     self._profile_curvature = np.empty(0)
+    self._profile_curvy = np.empty(0, dtype=bool)
     self.direction = TurnDirection.none
     self.distance = math.inf
 
   def _find_turn(self, progress: float) -> tuple:
-    s, k = self._profile_s, self._profile_curvature
-    curvy = np.abs(k) >= TURN_GEOMETRY_MIN_CURVATURE
+    s, k, curvy = self._profile_s, self._profile_curvature, self._profile_curvy
+    if not len(s):
+      return TurnDirection.none, math.inf
+    # Only scan the small slice around the ego, not a multi-thousand-point route profile every frame.
+    lo = max(0, int(np.searchsorted(s, progress - TURN_RUN_BACKTRACK, side="left")))
+    hi = int(np.searchsorted(s, progress + NAV_TURN_MAX_DISTANCE, side="right"))
+    if lo >= hi:
+      return TurnDirection.none, math.inf
     best_dir, best_dist = TurnDirection.none, math.inf
-    i, n = 0, len(s)
-    while i < n:
+    i = lo
+    while i < hi:
       if not curvy[i]:
         i += 1
         continue
       j = i
-      while j + 1 < n and curvy[j + 1]:
+      while j + 1 < hi and curvy[j + 1]:
         j += 1
       start_s, end_s = float(s[i]), float(s[j])
-      if end_s >= progress and start_s <= progress + NAV_TURN_MAX_DISTANCE:
+      if end_s >= progress:
         idx = i + int(np.argmax(np.abs(k[i:j + 1])))
         direction = TurnDirection.turnRight if k[idx] > 0 else TurnDirection.turnLeft
         distance = 0.0 if start_s <= progress else start_s - progress

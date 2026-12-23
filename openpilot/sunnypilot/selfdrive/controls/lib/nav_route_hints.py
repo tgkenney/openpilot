@@ -36,6 +36,7 @@ MIN_CURVATURE = 1e-5        # 1/m; below this treat as straight
 MIN_STEERING_CURVATURE = 0.005  # 1/m; below this a steering hint is not active
 STEERING_LOOKAHEAD_TIME = 0.4   # s ahead to read the route curvature
 STEERING_MIN_LOOKAHEAD = 4.0    # m
+STEERING_UPDATE_STRIDE = 5      # controlsd calls at 100 Hz; refresh route progress/interpolation at ~20 Hz
 
 
 def wrap_angle(angle: np.ndarray) -> np.ndarray:
@@ -303,6 +304,7 @@ class NavRouteSteeringHints:
     self.output_curvature = 0.0
     self._profile_s = np.empty(0)
     self._profile_curvature = np.empty(0)
+    self._next_update_frame = 0
     self._read_params()
 
   def _read_params(self) -> None:
@@ -321,6 +323,7 @@ class NavRouteSteeringHints:
     self._profile_curvature = np.empty(0)
     self.is_active = False
     self.output_curvature = 0.0
+    self._next_update_frame = 0
 
   def update(self, sm, v_ego: float, lat_active: bool, now: float | None = None) -> None:
     self.frame += 1
@@ -328,10 +331,16 @@ class NavRouteSteeringHints:
       self._read_params()
 
     self.is_enabled = self.enabled
+    if not self.enabled or not lat_active or not math.isfinite(v_ego):
+      self.is_active = False
+      self.output_curvature = 0.0
+      self._next_update_frame = 0
+      return
+    if self.frame < self._next_update_frame:
+      return
+    self._next_update_frame = self.frame + STEERING_UPDATE_STRIDE
     self.is_active = False
     self.output_curvature = 0.0
-    if not self.enabled or not lat_active or not math.isfinite(v_ego):
-      return
 
     now = time.monotonic() if now is None else now
     fresh, changed = self._route_hints.update_route(sm, now)
