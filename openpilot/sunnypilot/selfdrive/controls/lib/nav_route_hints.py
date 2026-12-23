@@ -119,6 +119,7 @@ class NavRouteSpeedHints:
     self._profile_s = np.empty(0)
     self._profile_v_curve = np.empty(0)
     self._route_updated_at = 0.0
+    self._last_nav_time = 0
     self._read_params()
 
   def _read_params(self) -> None:
@@ -143,6 +144,7 @@ class NavRouteSpeedHints:
     self._profile_s = np.empty(0)
     self._profile_v_curve = np.empty(0)
     self._route_updated_at = 0.0
+    self._last_nav_time = 0
     self.is_active = False
     self.output_v_target = V_CRUISE_UNSET
     self.output_a_target = 0.0
@@ -157,7 +159,7 @@ class NavRouteSpeedHints:
     self.is_active = False
     self.output_v_target = V_CRUISE_UNSET
     self.output_a_target = a_ego
-    if not self.enabled:
+    if not self.enabled or not math.isfinite(v_cruise) or v_cruise <= 0:
       return
 
     now = time.monotonic() if now is None else now
@@ -166,6 +168,13 @@ class NavRouteSpeedHints:
       route_updated = bool(updated and updated.get("navRoute", False))
     except AttributeError:
       route_updated = False
+    # logMonoTime survives SubMaster.update() calls where modelV2 (the polled service) didn't update.
+    log_times = getattr(sm, "logMonoTime", None)
+    if isinstance(log_times, dict):
+      nav_time = log_times.get("navRoute", 0)
+      if nav_time and nav_time != self._last_nav_time:
+        self._last_nav_time = nav_time
+        route_updated = True
     if route_updated:
       try:
         coords = sm["navRoute"].coordinates
