@@ -89,7 +89,7 @@ class OSMLayout(Widget):
     self._state_btn = ListItemSP(tr("State"), action_item=NoElideButtonAction(tr("SELECT"), enabled=True), callback=lambda: self._select_region("State"))
     self._area_mode = multiple_button_item_sp(
       title=lambda: tr("Map Area"),
-      description=lambda: tr("Country downloads a whole country or US state. Around Me downloads only the maps within a set distance of where the car last had GPS, and replaces the maps already on the device."),  # noqa: E501
+      description=lambda: tr("Country downloads a whole country or US state. Around Me downloads only the maps within a set distance of where the car last had GPS and replaces the maps on the device once all of them have arrived; if the download fails, the old maps are kept."),  # noqa: E501
       buttons=[lambda: tr("Country"), lambda: tr("Around Me")], button_width=300, param="OsmAreaMode",
       callback=lambda _: self._update_labels())
     self._radius_control = RadiusControlSP(on_value_changed=lambda _: self._update_labels())
@@ -169,7 +169,7 @@ class OSMLayout(Widget):
   def _update_db(self):
     if self._around_mode():
       distance = radius_label(self._radius_control.current_value, ui_state.is_metric)
-      msg = tr("This deletes the maps on the device and downloads the maps within {} of where the car last had GPS ({}). It might take a while to complete.").format(distance, self._estimate_text)  # noqa: E501
+      msg = tr("This downloads the maps within {} of where the car last had GPS ({}) and replaces the maps on the device once all of it has arrived. If the download fails, the old maps are kept. It might take a while to complete.").format(distance, self._estimate_text)  # noqa: E501
     else:
       msg = tr("This will start the download process and it might take a while to complete.")
     self._show_confirm(msg, tr("Start Download"), lambda: ui_state.params.put_bool("OsmDbUpdatesCheck", True))
