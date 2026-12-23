@@ -65,6 +65,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"IsReleaseBranch", {CLEAR_ON_MANAGER_START, BOOL}},
     {"IsTestedBranch", {CLEAR_ON_MANAGER_START, BOOL}},
     {"JetlinkChargePhone", {PERSISTENT, BOOL, "0"}},
+    {"JetlinkFetch", {CLEAR_ON_MANAGER_START, JSON}},
     {"JetlinkLink", {PERSISTENT | BACKUP, INT, "0"}},
     {"JetlinkModelPointers", {PERSISTENT, JSON}},
     {"JetlinkProgress", {CLEAR_ON_MANAGER_START, JSON}},
